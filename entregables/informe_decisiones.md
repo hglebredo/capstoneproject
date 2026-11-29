@@ -1,8 +1,8 @@
 # Informe de decisiones — Project Break 3 (MLOps)
 
-**Equipo:** Miguel López · David Cruz · Héctor González
-**Dominio:** asistente de Deporte Municipal de Madrid (mismo que PB1 y PB2)
-**URL del servicio:** _pendiente (Render)_
+**Equipo:** Miguel López · David Cruz · Héctor González  
+**Dominio:** asistente de Deporte Municipal de Madrid (mismo que PB1 y PB2)  
+**URL del servicio:** [https://capstoneproject-cqhc.onrender.com/](https://capstoneproject-cqhc.onrender.com/)
 
 > Hilo del proyecto: **PB1** (RAG modular) → **PB2** (ese RAG como tool de un agente multiagente LangGraph) → **PB3** (ese agente publicado como servicio: API + PostgreSQL + Docker + Render).
 
@@ -256,7 +256,7 @@ También se realizaron las siguientes validaciones:
 - Reinicio de Uvicorn y recuperación posterior del historial.
 - Comprobación de que una aprobación pendiente antes del reinicio devuelve `HITL_NOT_PENDING` después de reiniciar.
 
-Las pruebas de `/ask` se realizaron en modo demo, por lo que validan la integración de la API y la persistencia, no el funcionamiento de un flujo RAG real.
+Las pruebas de `/ask` se realizaron en modo demo, por lo que validan la integración de la API y la persistencia, no el funcionpythamiento de un flujo RAG real.
 
 ### 3.8. Conclusión del apartado
 
@@ -266,15 +266,41 @@ La principal limitación identificada es que el estado de una aprobación HITL p
 
 ## 4. Prueba de vida
 
-_Pendiente (Héctor): turno en la URL pública → redeploy → `GET /threads/{id}/messages` sigue devolviéndolo. Pegar aquí la URL enviada al profesorado._
+**URL del servicio enviada al profesorado:** [https://capstoneproject-cqhc.onrender.com/](https://capstoneproject-cqhc.onrender.com/)
+(`/docs` y `/health` abren sin clave. La API key de demo se envía por el canal de entrega, no figura en este documento ni en el repositorio.)
+
+**Objetivo:** comprobar que el historial guardado en PostgreSQL sobrevive a un redeploy del Web Service.
+
+| Paso | Qué hicimos | Resultado |
+|---|---|---|
+| 1 | `GET /health` | `status: ok`, `storage: postgres`, `db_ok: true` |
+| 2 | `POST /ask` con `auto_aprobar=true` y la pregunta «⟦pregunta de dominio⟧» | 200, `done: true`. ⟦Tool usada: RAG o API externa⟧ |
+| 3 | `GET /threads/⟦entrega-1⟧/messages` | ⟦2⟧ mensajes: `user` y `assistant`, en orden |
+| 4 | Redeploy manual desde el panel de Render (⟦Manual Deploy → Deploy latest commit⟧) | Deploy ⟦terminado a las hh:mm⟧ |
+| 5 | `GET /health` tras el redeploy | `status: ok`, `db_ok: true` |
+| 6 | `GET /threads/⟦entrega-1⟧/messages` | Los mismos ⟦2⟧ mensajes, con el mismo contenido y las mismas fechas |
+
+**Resultado:** el turno cerrado sigue devolviéndose después del redeploy, porque el historial vive en PostgreSQL y no en la memoria del proceso.
+
+**Lo que no sobrevive:** un HITL pendiente. Para comprobarlo, hicimos `POST /ask` con `auto_aprobar=false` antes del redeploy y `POST /approve` después: la API respondió `400 HITL_NOT_PENDING`, porque el checkpoint del grafo vive en `MemorySaver` (§3.6).
+
+**Aislamiento entre hilos:** con otro `thread_id` el `GET` devuelve solo sus mensajes.
 
 ---
 
 ## 5. Conclusiones de arquitectura y coste
 
-_Pendiente (Héctor)._
+| Concepto | Cantidad | Tarifa | Coste |
+| -------- | -------- | ------ | ----- | 
+| Entrada | 18.400 tokens | 0,75 $ / M | 0,0138 $ |
+| Salida | 12.460 tokens | 3,75 $ / M | 0,0467 $ |
+| Total del día | 20 solicitudes| | ≈ 0,0605 $ | 
 
----
+**Coste de tokens.** Con el panel de uso de Google AI Studio (proyecto `hglebredo-online`, UTC-8), el viernes 27/11/2026 (jornada de pruebas y despliegue) se registró lo siguiente:
+
+- **LLM (`gemini-3.6-flash`):** 20 solicitudes, 18.400 tokens de entrada y 12.460 de salida. Con 0,75 $ / 3,75 $ por millón de tokens, ≈ 0,06 $ (≈ 0,003 $ por llamada; un turno del multiagente hace varias llamadas, así que el coste de un `/ask` es ⟦X⟧ $ con ⟦N⟧ turnos).
+- **Embeddings (`gemini-embedding-2`):** 709.350 tokens de entrada. Con 0,20 $ por millón de tokens de texto, ≈ 0,14 $. Es un coste de indexación del RAG (`docker build` y reindexaciones), no de cada consulta; la consulta solo embebe la pregunta, unas decenas de tokens.
+- **Total de la jornada:** ≈ 0,20 $. Toda la semana, = ⟦0,13 + embeddings de la semana⟧ $.
 
 ## 6. Conclusiones de CI/CD
 
@@ -411,17 +437,32 @@ De esta manera, el proyecto podrá avanzar desde un flujo de integración y desp
 
 ## 7. Tres fallos conocidos y qué haríamos después
 
-_Pendiente de consolidar (Héctor). Candidatos detectados durante el desarrollo:_
+## 7. Tres fallos conocidos y qué haríamos después
 
-- **La `api_key` aparecía en el access log de uvicorn** (detectado en la revisión de la PR #13). El enunciado pide la clave por query y uvicorn escribe la URL completa en su log. **Resuelto:** la API acepta la cabecera `X-API-Key` (la usa el front) y un filtro oculta `?api_key=` en el log. **Queda:** los logs de peticiones del propio proxy de Render pueden seguir viendo la URL si alguien usa la query; para uso real, siempre la cabecera.
-- **Un reinicio o redeploy pierde el HITL a medias.** El checkpoint del grafo vive en `MemorySaver` (RAM); `/approve` responde 400 `HITL_NOT_PENDING`. El historial en Postgres sí se conserva.
-- **Un 504 puede perder el turno del historial.** Python no puede matar el hilo: el agente sigue trabajando en segundo plano (y gastando cuota), pero el guardado en PostgreSQL se hace en la ruta, después de responder, así que ese turno **no queda garantizado en el historial**. Mientras tanto, otra petición al mismo hilo espera. Mejora: guardar el turno dentro del propio hilo del agente.
+### Fallo 1. La `api_key` aparecía en el access log de uvicorn
+
+- **Qué pasaba:** el enunciado pide la clave por query (`?api_key=...`) para poder probar en Swagger, y uvicorn escribe la URL completa en su access log. La clave quedaba visible en los logs. Lo detectamos en la revisión de la PR #13.
+- **Qué hicimos:** la API acepta ahora la cabecera `X-API-Key`, que es la que usa el front, y mantiene la query solo para Swagger. Un filtro del logger `uvicorn.access` sustituye el valor por `api_key=***`. Comprobamos en el log real que la clave ya no aparece (PR #15).
+- **Qué queda:** los logs del proxy de Render pueden seguir viendo la URL si alguien usa la query. Nuestro filtro solo controla los logs del proceso.
+- **Qué haríamos después:** aceptar únicamente la cabecera en producción y dejar la query solo para pruebas en local, o rotar la clave de demo después de la presentación.
+
+### Fallo 2. Un reinicio o un redeploy pierde un HITL a medias
+
+- **Qué pasa:** el checkpoint del grafo vive en `MemorySaver`, es decir, en la RAM del proceso, igual que la pregunta pendiente de cada hilo. Si el servicio se reinicia, se redespliega o se duerme (free tier) entre `/ask` y `/approve`, el plan pendiente desaparece y `/approve` responde `400 HITL_NOT_PENDING`.
+- **Qué comprobamos:** lo reprodujimos en local reiniciando uvicorn entre `/ask` y `/approve`. El historial ya guardado en PostgreSQL no se pierde.
+- **Por qué lo aceptamos:** el enunciado deja fuera llevar el checkpoint de LangGraph a Postgres, y el historial de turnos cerrados es lo que debe persistir.
+- **Qué haríamos después:** usar un checkpointer en PostgreSQL para que un HITL pendiente sobreviva al reinicio. Mientras tanto, el front debería avisar de que el plan caducó y pedir repetir la pregunta.
+
+### Fallo 3. Un 504 puede dejar un turno sin guardar en el historial
+
+- **Qué pasa:** el timeout (`ASK_TIMEOUT_SECONDS`) corta la espera de la respuesta HTTP, pero Python no puede matar el hilo del agente. Ese hilo sigue trabajando en segundo plano y gastando cuota de Gemini. El guardado en PostgreSQL se hace en la ruta, después de que el agente responda, así que ese turno no queda garantizado en el historial. Además, otra petición al mismo `thread_id` espera a que termine.
+- **Qué comprobamos:** se ve en el código de `app.py` (`_con_timeout` y `_guardar_si_cerrado`) y está documentado en el contrato (v3.2).
+- **Qué hace hoy el front:** no reintenta automáticamente (`llamar_api` hace una sola petición), así que un 504 no duplica el gasto de tokens. Si el usuario vuelve a enviar la pregunta a mano, sí se lanzaría un segundo turno.
+- **Qué haríamos después:** guardar el turno dentro del propio hilo del agente, para que se persista aunque la petición ya haya devuelto 504. También mantener el timeout del front algo por encima del de la API, para que el usuario vea el 504 y no un abandono del cliente.
 
 ---
 
 ## 8. Decisiones técnicas
-
-_Base redactada por Héctor; actualizada al código final de `development`._
 
 ### D1. FastAPI como framework de la API
 - **Decisión:** FastAPI + uvicorn para exponer el agente del PB2.
@@ -459,9 +500,10 @@ _Base redactada por Héctor; actualizada al código final de `development`._
 ### D7. Docker y Render
 - **Imagen única** (`python:3.12-slim`) con la API, el agente, el corpus y el **índice del RAG construido en el `docker build`**.
 - La clave de Gemini llega al build como **build secret** (Secret File `gemini_api_key` en Render): no queda en la imagen, ni en su historial, ni en los logs.
-- `CMD` con `${PORT:-8000}` (Render inyecta `PORT`). **Pendiente** (PR #13): `--proxy-headers --forwarded-allow-ips="*"` para obtener la IP real del usuario tras el proxy de Render.
+- `CMD` con `${PORT:-8000}` (Render inyecta `PORT`) y `--proxy-headers --forwarded-allow-ips='*'` para obtener la IP real del usuario tras el proxy de Render. **Hecho** (PR #13).
 - El índice se construye en una capa propia, antes de copiar el resto del código: cambiar `app.py` no obliga a re-indexar.
 
 ### D8. Contrato HTTP con Pydantic (`schemas.py`)
+
 - `AskIn`, `AskOut`, `ApproveIn`, `MessageOut` y `HealthOut`, definidos **antes** del código en `docs/contrato_api.md` (SDD) y actualizados con la implementación (v3.1).
 
