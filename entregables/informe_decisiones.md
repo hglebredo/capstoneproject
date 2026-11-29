@@ -249,7 +249,7 @@ También se realizaron las siguientes validaciones:
 - Conexión directa con PostgreSQL mediante psycopg, obteniendo `CONEXION OK`.
 - Arranque de FastAPI con inicialización del esquema.
 - Comprobación de `/health`, obteniendo `db_ok: true`.
-- Ejecución de `/ask` en modo demo.
+- Ejecución de `/ask` real (RAG y API externa con Gemini) y recuperación de los mensajes con `/threads/{id}/messages`. La prueba contra la URL desplegada está en el §4.
 - Recuperación de los mensajes mediante `/threads/{id}/messages`.
 - Comprobación de que un hilo inexistente devuelve `[]`.
 - Validación del flujo HITL y almacenamiento del turno después de su aprobación.
@@ -274,11 +274,17 @@ La principal limitación identificada es que el estado de una aprobación HITL p
 | Paso | Qué hicimos | Resultado |
 |---|---|---|
 | 1 | `GET /health` | `status: ok`, `storage: postgres`, `db_ok: true` |
-| 2 | `POST /ask` con `auto_aprobar=true` y la pregunta "¿En el alquiler de unidades deportivas, con cuántas horas de antelación han de efectuarse las cancelaciones?" | 200, `done: true`. ⟦Tool usada: RAG o API externa⟧ |
-| 3 | `GET /threads/⟦entrega-1⟧/messages` | 2 mensajes: `user` y `assistant`, en orden |
-| 4 | Redeploy manual desde el panel de Render (`Manual Deploy → Deploy latest commit`) | Deploy (Terminado 29/11/2026 15:36:58)|
+| 2 | `POST /ask` con `auto_aprobar=true` y la pregunta "¿En el alquiler de unidades deportivas, con cuántas horas de antelación han de efectuarse las cancelaciones?" | 200, `done: true`. El agente usó el RAG (`reglamento_instalaciones.pdf`, `DecretoAnulacionReservasConCoste.pdf`) y la API del catálogo de centros deportivos de madrid.es. Guardado como `mensajes_antes.json` |
+| 3 | `GET /threads/entrega-1/messages` | 2 mensajes: `user` y `assistant`, en orden |
+| 4 | Redeploy manual desde el panel de Render (`Manual Deploy → Deploy latest commit`) | En los logs, la instancia `[4kk5q]` se apaga a las 15:40:52 y el servicio queda live a las 15:40:53; pasa a servir `/health` la instancia `[2gbbd]` |
 | 5 | `GET /health` tras el redeploy | `status: ok`, `db_ok: true` |
 | 6 | `GET /threads/⟦entrega-1⟧/messages` | Los mismos 2 mensajes, con el mismo contenido y las mismas fechas |
+
+**Prueba de vida.** URL: `https://capstoneproject-cqhc.onrender.com`.
+1. A las 15:21 (Madrid) se cerró un turno en `thread_id=entrega-1` sobre el plazo de cancelación en el alquiler de unidades deportivas. El agente usó el RAG (`reglamento_instalaciones.pdf`, `DecretoAnulacionReservasConCoste.pdf`) y la API del catálogo de centros deportivos de madrid.es. Se guardó como `mensajes_antes.json`.
+2. A las 15:40 se hizo un redeploy: la instancia `[4kk5q]` se apagó y la `[2gbbd]` quedó sirviendo.
+3. A las 15:50 `GET /threads/entrega-1/messages` devolvió 200 en 18 ms con los mismos 2 mensajes y los mismos `created_at` (14:21:09 UTC). Se guardó como `mensajes_despues.json`.
+El historial persiste en Postgres y sobrevive al redeploy. Un HITL a medias se perdería, porque el checkpoint del grafo (`MemorySaver`) está en memoria del proceso.
 
 **Resultado:** el turno cerrado sigue devolviéndose después del redeploy, porque el historial vive en PostgreSQL y no en la memoria del proceso.
 
@@ -290,17 +296,25 @@ La principal limitación identificada es que el estado de una aprobación HITL p
 
 ## 5. Conclusiones de arquitectura y coste
 
-**Coste de tokens.** Con el panel de uso de Google AI Studio (proyecto `hglebredo-online`, UTC-8), el viernes 27/11/2026 (jornada de pruebas y despliegue) se registró lo siguiente:
+**Piezas.** El sistema desplegado tiene tres piezas: el front Streamlit (en local, solo cliente HTTP), un único Web Service en Render con la API FastAPI, el agente del PB2 y el RAG, y un PostgreSQL managed en Render. La API va en un solo contenedor porque el agente y el RAG se ejecutan en el mismo proceso que `/ask`. Separarlos añadiría latencia de red y otro servicio que desplegar y pagar, sin que ese volumen de uso lo justifique. El único servicio externo es el LLM (Gemini).
 
-- **LLM (`gemini-3.6-flash`):** 20 solicitudes, 18.400 tokens de entrada y 12.460 de salida. Con 0,75 $ / 3,75 $ por millón de tokens, ≈ 0,06 $ (≈ 0,003 $ por llamada; un turno del multiagente hace varias llamadas, así que el coste de un `/ask` es ⟦X⟧ $ con ⟦N⟧ turnos).
-- **Embeddings (`gemini-embedding-2`):** 709.350 tokens de entrada. Con 0,20 $ por millón de tokens de texto, ≈ 0,14 $. Es un coste de indexación del RAG (`docker build` y reindexaciones), no de cada consulta; la consulta solo embebe la pregunta, unas decenas de tokens.
-- **Total de la jornada:** ≈ 0,20 $. Toda la semana, = ⟦0,13 + embeddings de la semana⟧ $.
-- 
-| Concepto | Cantidad | Tarifa | Coste |
-| -------- | -------- | ------ | ----- | 
-| Entrada | 18.400 tokens | 0,75 $ / M | 0,0138 $ |
-| Salida | 12.460 tokens | 3,75 $ / M | 0,0467 $ |
-| Total del día | 20 solicitudes| | ≈ 0,0605 $ | 
+**Límite real.** En el plan Free (0,1 CPU, 512 MB), Render apaga el servicio tras un periodo de inactividad. El 29/11 la instancia `[4cdtg]` se apagó a las 16:50:11; el siguiente `POST /ask` la despertó (arranque a las 16:54:00, agente listo a las 16:54:08, unos 8 s) y el turno tardó 24,6 s (`duration_ms=24607`: 4,8 s de recuperación y 6,2 s de generación en el RAG). La demo empieza con un `/ask` real, así que el primer turno tras un periodo de inactividad es el más lento: 43 seg. en total medidos desde el cliente (un turno ya en caliente tarda unos 25 s, `duration_ms=24607`). El front espera hasta 330 s (`llamar_api`, `timeout=330`), algo más que `ASK_TIMEOUT_SECONDS=300`, para que el usuario vea el 504 de la API y no un abandono del cliente.
+
+**Escalado.** El primer paso es pasar el Web Service de Free a Starter (7 USD/mes), que elimina el cold start de la demo; si la RAM del RAG se queda corta, Standard (1 CPU, 2 GB; 25 USD/mes). No montamos varias réplicas ni colas: el plan Free no admite escalado y el checkpoint del grafo (`MemorySaver`) es por proceso, así que con varias réplicas un HITL a medias podría caer en una instancia que no lo conoce. Tampoco usamos Redis, Kubernetes ni un servicio RAG aparte: están fuera de alcance y no resuelven un problema que tengamos hoy.
+
+**Factura de infraestructura (orden de magnitud).**
+| Concepto | Plan | Coste/mes |
+|---|---|---|
+| Web Service | Free (0,1 CPU, 512 MB) | Starter (0,5 CPU, 512 MB): 7 USD |
+| PostgreSQL | Free (256 MB; caduca a los 30 días) | Basic-256mb: 6 USD |
+| **Total** | | **~13 USD** |
+
+En la entrega usamos Free. El Postgres Free caduca a los 30 días, así que para un servicio estable hay que pasar a un plan de pago.
+
+
+**Coste de tokens.** Con el panel de uso de Google AI Studio (proyecto `hglebredo-online`, UTC+1), el viernes 27/11/2026 (jornada de pruebas y despliegue) se registró lo siguiente:
+
+**Factura de tokens de un `/ask`.** Medido en el panel de uso de Google AI Studio con un turno real (`thread_id=tokens-1`, 29/11, 16:54), `gemini-3.6-flash` consumió 834 tokens de entrada y 595 de salida en una llamada. Con la tarifa publicada para la región Mundial hasta el 31/12/2026 (0,75 USD por millón de tokens de entrada y 3,75 USD de salida), un turno cuesta unos 0,003 USD. Desde el 1/1/2027 las tarifas se duplican (1,50 y 7,50 USD por millón), así que un turno pasa a unos 0,006 USD. Mil turnos al mes costarían entre 3 y 6 USD, frente a ~13 USD/mes de infraestructura (Web Service Starter y Postgres de pago): con poco tráfico domina el coste fijo, aunque el de tokens se duplica en 2027.
 
 
 ## 6. Conclusiones de CI/CD
