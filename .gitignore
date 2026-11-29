@@ -25,6 +25,7 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+.codegraph/
 
 # PyInstaller
 #   Usually these files are written by a python script from a template
@@ -218,3 +219,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PB2 / PB3
+storage/
+uploads/
+.tmp/
+output/
+
+
+
+# Bases de datos locales: el historial vive en PostgreSQL (nunca SQLite en el repo)
+*.db
+*.sqlite3
