@@ -256,7 +256,7 @@ También se realizaron las siguientes validaciones:
 - Reinicio de Uvicorn y recuperación posterior del historial.
 - Comprobación de que una aprobación pendiente antes del reinicio devuelve `HITL_NOT_PENDING` después de reiniciar.
 
-Las pruebas de `/ask` se realizaron en modo demo, por lo que validan la integración de la API y la persistencia, no el funcionpythamiento de un flujo RAG real.
+Las pruebas de `/ask` se realizaron en modo demo, por lo que validan la integración de la API y la persistencia, no el funcionamiento de un flujo RAG real.
 
 ### 3.8. Conclusión del apartado
 
@@ -274,15 +274,15 @@ La principal limitación identificada es que el estado de una aprobación HITL p
 | Paso | Qué hicimos | Resultado |
 |---|---|---|
 | 1 | `GET /health` | `status: ok`, `storage: postgres`, `db_ok: true` |
-| 2 | `POST /ask` con `auto_aprobar=true` y la pregunta «⟦pregunta de dominio⟧» | 200, `done: true`. ⟦Tool usada: RAG o API externa⟧ |
-| 3 | `GET /threads/⟦entrega-1⟧/messages` | ⟦2⟧ mensajes: `user` y `assistant`, en orden |
-| 4 | Redeploy manual desde el panel de Render (⟦Manual Deploy → Deploy latest commit⟧) | Deploy ⟦terminado a las hh:mm⟧ |
+| 2 | `POST /ask` con `auto_aprobar=true` y la pregunta "¿En el alquiler de unidades deportivas, con cuántas horas de antelación han de efectuarse las cancelaciones?" | 200, `done: true`. ⟦Tool usada: RAG o API externa⟧ |
+| 3 | `GET /threads/⟦entrega-1⟧/messages` | 2 mensajes: `user` y `assistant`, en orden |
+| 4 | Redeploy manual desde el panel de Render (`Manual Deploy → Deploy latest commit`) | Deploy (Terminado 29/11/2026 15:36:58)|
 | 5 | `GET /health` tras el redeploy | `status: ok`, `db_ok: true` |
-| 6 | `GET /threads/⟦entrega-1⟧/messages` | Los mismos ⟦2⟧ mensajes, con el mismo contenido y las mismas fechas |
+| 6 | `GET /threads/⟦entrega-1⟧/messages` | Los mismos 2 mensajes, con el mismo contenido y las mismas fechas |
 
 **Resultado:** el turno cerrado sigue devolviéndose después del redeploy, porque el historial vive en PostgreSQL y no en la memoria del proceso.
 
-**Lo que no sobrevive:** un HITL pendiente. Para comprobarlo, hicimos `POST /ask` con `auto_aprobar=false` antes del redeploy y `POST /approve` después: la API respondió `400 HITL_NOT_PENDING`, porque el checkpoint del grafo vive en `MemorySaver` (§3.6).
+**Lo que no sobrevive:** un HITL pendiente. Para comprobarlo, hicimos `POST /ask` con `auto_aprobar=false` antes del redeploy y `POST /approve` después: la API respondió `400 HITL_NOT_PENDING`, porque el checkpoint del grafo vive en `MemorySaver`.
 
 **Aislamiento entre hilos:** con otro `thread_id` el `GET` devuelve solo sus mensajes.
 
@@ -290,17 +290,18 @@ La principal limitación identificada es que el estado de una aprobación HITL p
 
 ## 5. Conclusiones de arquitectura y coste
 
+**Coste de tokens.** Con el panel de uso de Google AI Studio (proyecto `hglebredo-online`, UTC-8), el viernes 27/11/2026 (jornada de pruebas y despliegue) se registró lo siguiente:
+
+- **LLM (`gemini-3.6-flash`):** 20 solicitudes, 18.400 tokens de entrada y 12.460 de salida. Con 0,75 $ / 3,75 $ por millón de tokens, ≈ 0,06 $ (≈ 0,003 $ por llamada; un turno del multiagente hace varias llamadas, así que el coste de un `/ask` es ⟦X⟧ $ con ⟦N⟧ turnos).
+- **Embeddings (`gemini-embedding-2`):** 709.350 tokens de entrada. Con 0,20 $ por millón de tokens de texto, ≈ 0,14 $. Es un coste de indexación del RAG (`docker build` y reindexaciones), no de cada consulta; la consulta solo embebe la pregunta, unas decenas de tokens.
+- **Total de la jornada:** ≈ 0,20 $. Toda la semana, = ⟦0,13 + embeddings de la semana⟧ $.
+- 
 | Concepto | Cantidad | Tarifa | Coste |
 | -------- | -------- | ------ | ----- | 
 | Entrada | 18.400 tokens | 0,75 $ / M | 0,0138 $ |
 | Salida | 12.460 tokens | 3,75 $ / M | 0,0467 $ |
 | Total del día | 20 solicitudes| | ≈ 0,0605 $ | 
 
-**Coste de tokens.** Con el panel de uso de Google AI Studio (proyecto `hglebredo-online`, UTC-8), el viernes 27/11/2026 (jornada de pruebas y despliegue) se registró lo siguiente:
-
-- **LLM (`gemini-3.6-flash`):** 20 solicitudes, 18.400 tokens de entrada y 12.460 de salida. Con 0,75 $ / 3,75 $ por millón de tokens, ≈ 0,06 $ (≈ 0,003 $ por llamada; un turno del multiagente hace varias llamadas, así que el coste de un `/ask` es ⟦X⟧ $ con ⟦N⟧ turnos).
-- **Embeddings (`gemini-embedding-2`):** 709.350 tokens de entrada. Con 0,20 $ por millón de tokens de texto, ≈ 0,14 $. Es un coste de indexación del RAG (`docker build` y reindexaciones), no de cada consulta; la consulta solo embebe la pregunta, unas decenas de tokens.
-- **Total de la jornada:** ≈ 0,20 $. Toda la semana, = ⟦0,13 + embeddings de la semana⟧ $.
 
 ## 6. Conclusiones de CI/CD
 
@@ -434,8 +435,6 @@ La siguiente mejora natural consiste en completar la automatización del proceso
 De esta manera, el proyecto podrá avanzar desde un flujo de integración y despliegue apoyado en herramientas y validaciones existentes hacia un proceso CI/CD completamente automatizado.
 
 ---
-
-## 7. Tres fallos conocidos y qué haríamos después
 
 ## 7. Tres fallos conocidos y qué haríamos después
 
