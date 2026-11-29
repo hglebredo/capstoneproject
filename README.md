@@ -38,9 +38,93 @@ projectcapstone/
     └── informe_decisiones.md
 ```
 
-## Despliegue rápido con Docker Compose
+## Despliegue: desde 0 a la URL
+
+### 1. Clonar y preparar el entorno
 
 ```bash
+git clone https://github.com/hglebredo/capstoneproject.git
+cd capstoneproject
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+> Para indexar en local hacen falta también Tesseract (OCR, con el idioma spa) y Poppler (PDF). En la imagen Docker ya vienen instalados.
+
+### 2. Variables de entorno
+
+```bash
+cp .env.example .env
+``` 
+
+> .env está en .gitignore y en .dockerignore: nunca se sube ni entra en la imagen.
+
+Mínimo imprescindible:
+
+| Variable | Para qué | Ejemplo local |
+| --- | --- | --- |
+| GOOGLE_API_KEY (o GEMINI_API_KEY) | Embeddings de la consulta y generación con Gemini | tu clave |
+| API_KEY | Protege /ask, /approve y /threads/{id}/messages     | una cadena larga aleatoria |
+| DATABASE_URL | Historial en PostgreSQL. Sin ella la API no arranca | postgresql://postgres:123456@127.0.0.1:5432/postgres |
+| CORS_ORIGINS | Orígenes permitidos para el front | http://127.0.0.1:8501,http://localhost:8501 |
+| ASK_TIMEOUT_SECONDS | Tiempo máximo de un turno (→ 504) | 300 |
+| RATE_LIMIT_PER_MINUTE | Peticiones por minuto y cliente (→ 429) | 30 |
+
+> El resto de .env.example configura el RAG (proveedor, modelos, chunking, OCR) y el agente. El modelo de embeddings y su dimensión (gemini-embedding-2, EMBED_DIM=1024) tienen que ser los mismos al indexar y al consultar.
+
+### 3. PostgreSQL en local
+
+Sin Docker Compose, basta un contenedor de Postgres que coincida con la DATABASE_URL del .env:
+
+```bash  
+docker run -d --name pb3-pg \
+  -e POSTGRES_PASSWORD=123456 \
+  -p 5432:5432 \
+  postgres:16
+```  
+
+Las tablas del historial las crea la propia API al arrancar (SQLModel.metadata.create_all).
+
+### 4a. API en local
+
+```bash  
+# Construir el índice del RAG (una vez, o al cambiar el corpus)
+python -m rag.pipeline data/corpus --recreate-index
+
+# Arrancar la API
+uvicorn app:app --reload --port 8000
+```  
+
+Swagger: http://127.0.0.1:8000/docs.
+
+### 4b. API en Docker (imagen única)
+
+Una sola imagen lleva la API, el agente, el corpus y el índice del RAG. No hay base vectorial en la nube ni servicio RAG aparte: el índice ChromaDB vive dentro del contenedor.
+
+El índice se construye en el docker build, no al arrancar. La clave de Gemini solo hace falta para indexar y llega como build secret: se monta durante ese paso y no queda en la imagen, ni en su historial, ni en los logs.
+
+```bash  
+# Build: la clave se pasa como secreto, no como ARG
+export GOOGLE_API_KEY=tu-clave
+docker build --secret id=gemini_api_key,env=GOOGLE_API_KEY -t pb3-api .
+
+# Run: las variables de ejecución llegan desde .env
+# Si Postgres corre en tu PC, en .env usa host.docker.internal en lugar de 127.0.0.1
+docker run --rm --env-file .env -p 8000:8000 pb3-api
+```  
+
+Detalles del Dockerfile:
+
+- Base python:3.12-slim con tesseract-ocr, poppler-utils, libgl1 y libglib2.0-0.
+- Las capas rag/ + data/ se copian antes que el resto del código: cambiar app.py o el agente no invalida la caché del índice ni vuelve a gastar llamadas de embeddings en cada deploy.
+- El proceso escucha en 0.0.0.0 y en ${PORT:-8000}: Render inyecta PORT; en local se usa 8000.
+- .dockerignore deja fuera .env, .venv/, .git/, output/ (el índice local), front/ y las bases de datos locales.
+
+
+### 4c. Todo junto con Docker Compose (Postgres + API)
+
+```bash  
 # 1. Crea tu .env a partir de la plantilla (nunca se sube al repo)
 #    y rellena al menos GEMINI_API_KEY (o GOOGLE_API_KEY) y API_KEY:
 cp .env.example .env
@@ -55,7 +139,63 @@ curl http://localhost:8000/health
 #    http://localhost:8000/docs
 ```
 
-> **Nota:** el proveedor es `google` (Gemini) y el historial se guarda en el PostgreSQL del contenedor `pg`. **Sin `DATABASE_URL` la API no arranca**: no hay respaldo en SQLite ni en ficheros locales.
+> **Ojo con Compose:** el build de Compose también necesita el secreto `gemini_api_key` (el Dockerfile lo exige), y el volumen `./output:/app/output` tapa el índice construido dentro de la imagen con la carpeta `output/` local. Si el RAG no encuentra documentos en Compose, comprueba esos dos puntos.
+> **Nota:** el proveedor es `google` (Gemini) y el historial se guarda en el PostgreSQL del contenedor `pg`. Sin `DATABASE_URL` la API no arranca: no hay respaldo en SQLite ni en ficheros locales.
+
+### 5. Despliegue en Render
+
+El servicio usa dos recursos de Render en la misma región:
+
+1. PostgreSQL gestionado (historial de conversaciones).
+2. Web Service con runtime Docker, construido desde el Dockerfile de la raíz del repo.
+
+**Configuración del Web Service**
+
+| Ajuste | Valor |
+| --- | --- |
+| Runtime | Docker (Dockerfile en la raíz) |
+| Rama | main (auto-deploy activado: cada push o merge a main redespliega) |
+| Health check path | /health (recomendado) |
+| Puerto | Lo inyecta Render en PORT; el CMD lo respeta |
+
+**Variables en el panel** (Environment). Los valores nunca se escriben en el repo:
+
+| Variable | Origen |
+| --- | --- |
+| DATABASE_URL | Internal Database URL del Postgres de Render |
+| GOOGLE_API_KEY | Clave de Gemini (consultas y generación en ejecución) |
+| API_KEY | Clave de demo de la API |
+| CORS_ORIGINS | Origen del front de la demo |
+| ASK_TIMEOUT_SECONDS | 300: margen para un turno real del multiagente        |
+| RATE_LIMIT_PER_MINUTE | 30 |
+
+**Secret File** `gemini_api_key`: contiene la clave de Gemini y Render lo expone como _build secret_ al `docker build`, que lo usa solo para construir el índice del RAG.
+
+**Comprobaciones tras el deploy**
+
+```bash  
+curl https://capstoneproject-cqhc.onrender.com/health
+# {"status":"ok","storage":"postgres","db_ok":true}
+```
+
+- `/docs` abre Swagger con todas las rutas.
+- Prueba de vida: un turno con `POST /ask`, un redeploy manual y `GET /threads/{thread_id}/messages` devuelve el mismo historial (está en Postgres, no en el contenedor).
+
+**Límite conocido:** el plan gratuito tiene 512 MB de RAM. Para no superarlo, sentence-transformers se importa solo si se usa un proveedor local; con Gemini no se carga.
+
+---
+
+## Archivos de configuración
+
+Hay tres `config.py` y cada uno tiene un ámbito distinto:
+
+| Archivo | Ámbito | 
+| --- | --- | 
+| config.py (raíz) | API: API_KEY, DATABASE_URL, CORS, timeout, rate limit y visión. Lo importan app.py, security.py y src/db.py | 
+| rag/config.py | RAG: proveedores, modelos, chunking, OCR, ChromaDB | 
+| agentes/config.py | Agente del PB2: proveedor de generación, pasos y timeout | 
+
+Los tres leen sus valores de las variables de entorno (el .env en local, el panel en Render).
 
 ---
 
@@ -83,7 +223,7 @@ Contrato completo (schemas, códigos de error, interfaz con Postgres): [`docs/co
 2. En `POST /ask`: **Try it out** → rellena `api_key` → body:
    ```json
    {
-     "pregunta": "¿Qué piscinas públicas hay en el distrito de Moncloa-Aravaca?",
+     "pregunta": "¿En el alquiler de unidades deportivas, con cuantas horas de antelación han de efectuarse las cancelaciones?",
      "thread_id": "demo-1",
      "auto_aprobar": true
    }
